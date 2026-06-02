@@ -1,0 +1,49 @@
+{
+    // Use IntelliSense to learn about possible attributes.
+    // Hover to view descriptions of existing attributes.
+    // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+
+        {
+            "name": "Python Debugger: Current File",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}",
+            "console": "integratedTerminal"
+        },          
+        {
+            "name": "Run Poller Handler",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/src/handlers/genSMInboundPoller/index.py",
+            "console": "integratedTerminal",
+            "args": [
+                "${workspaceFolder}/events/event-poller.json"
+            ],            
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}/src",
+                "INBOUND_QUEUE_URL": "https://sqs.eu-west-2.amazonaws.com/373404626348/inbound-sm-message-queue",
+                "AWS_SAM_LOCAL": "true",
+                "DDB_TABLE_NAME": "genSMMessages"
+            }
+
+        },          
+        {
+            "name": "Run Outbound Processor Handler",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/src/handlers/genSMOutboundProcessor/index.py",
+            "console": "integratedTerminal",
+            "args": [
+                "${workspaceFolder}/events/event-poller.json"
+            ],            
+            "env": {   
+                "PYTHONPATH": "${workspaceFolder}/src",             
+                "OUTBOUND_QUEUE_URL": "https://sqs.eu-west-2.amazonaws.com/373404626348/outbound-sm-message-queue",
+                "DDB_TABLE_NAME": "genSMMessages"
+            }
+
+        }
+    ]
+}

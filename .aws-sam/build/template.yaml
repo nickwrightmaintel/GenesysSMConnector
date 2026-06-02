@@ -1,0 +1,232 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: GenSMApp
+Transform:
+- AWS::Serverless-2016-10-31
+Resources:
+  DynamoDBTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      TableName: sm-message-table
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: correlation_id
+        AttributeType: S
+      - AttributeName: createdAt
+        AttributeType: S
+      - AttributeName: threadId
+        AttributeType: S
+      KeySchema:
+      - AttributeName: correlation_id
+        KeyType: HASH
+      - AttributeName: createdAt
+        KeyType: RANGE
+      GlobalSecondaryIndexes:
+      - IndexName: threadId-index
+        KeySchema:
+        - AttributeName: threadId
+          KeyType: HASH
+        Projection:
+          ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+  GenSMApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: GenSMApi
+      StageName: Prod
+      Cors:
+        AllowMethods: '''GET,POST,OPTIONS'''
+        AllowHeaders: '''Content-Type'''
+        AllowOrigin: '''*'''
+      Models:
+        OutboundRequestModel:
+          type: object
+          required:
+          - correlation_id
+          - status
+          properties:
+            correlation_id:
+              type: string
+            status:
+              type: string
+            timestamp:
+              type: string
+  InboundSMMessageDLQ:
+    Type: AWS::SQS::Queue
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      QueueName: inbound-sm-message-dlq
+      MessageRetentionPeriod: 1209600
+  OutboundSMMessageDLQ:
+    Type: AWS::SQS::Queue
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      QueueName: outbound-sm-message-dlq
+      MessageRetentionPeriod: 1209600
+  InboundSMMessageQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: inbound-sm-message-queue
+      VisibilityTimeout: 120
+      MessageRetentionPeriod: 1209600
+      RedrivePolicy:
+        deadLetterTargetArn:
+          Fn::GetAtt:
+          - InboundSMMessageDLQ
+          - Arn
+        maxReceiveCount: 5
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+  OutboundSMMessageQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: outbound-sm-message-queue
+      VisibilityTimeout: 120
+      MessageRetentionPeriod: 1209600
+      RedrivePolicy:
+        deadLetterTargetArn:
+          Fn::GetAtt:
+          - OutboundSMMessageDLQ
+          - Arn
+        maxReceiveCount: 5
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+  genSMInboundPollerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: genSMInboundPollerFunction
+      Handler: handlers.genSMInboundPoller.index.handler
+      Runtime: python3.13
+      MemorySize: 128
+      Timeout: 100
+      Description: "\u2022 Polls an API to get messages \u2022 Validates the message\
+        \ \u2022 Generates a correlation ID \u2022 Reformats message into Canonical\
+        \ message model \u2022 Adds the message to the SQS Inbound Queue"
+      Policies:
+      - SQSSendMessagePolicy:
+          QueueName:
+            Fn::GetAtt:
+            - InboundSMMessageQueue
+            - QueueName
+      Environment:
+        Variables:
+          INBOUND_QUEUE_URL:
+            Ref: InboundSMMessageQueue
+      Events:
+        InboundApi:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: GenSMApi
+            Path: /inbound
+            Method: GET
+        SMPoller:
+          Type: Schedule
+          Properties:
+            Schedule: rate(5 minutes)
+            Name: SMPoller
+    Metadata:
+      SamResourceId: genSMInboundPollerFunction
+  genSMOutboundSenderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: genSMOutboundSenderFunction
+      Handler: handlers.genSMOutboundSender.index.handler
+      Runtime: python3.13
+      MemorySize: 128
+      Timeout: 100
+      Description: 'Parses/validates Genesys messages,
+
+        retrieves original message from DynamoDB,
+
+        and sends to outbound SQS queue
+
+        '
+      Environment:
+        Variables:
+          OUTBOUND_QUEUE_URL:
+            Ref: OutboundSMMessageQueue
+          DDB_TABLE_NAME:
+            Ref: DynamoDBTable
+      Policies:
+      - SQSSendMessagePolicy:
+          QueueName:
+            Fn::GetAtt:
+            - OutboundSMMessageQueue
+            - QueueName
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: DynamoDBTable
+      Events:
+        OutboundApi:
+          Type: Api
+          Properties:
+            Path: /outbound
+            Method: POST
+    Metadata:
+      SamResourceId: genSMOutboundSenderFunction
+  genSMInboundProcessor:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: genSMInboundProcessor
+      Handler: handlers.genSMInboundProcessor.index.handler
+      Runtime: python3.13
+      MemorySize: 128
+      Timeout: 60
+      Description: Processes inbound messages from SQS queue
+      Environment:
+        Variables:
+          GENESYS_URL:
+            Fn::Sub: https://${GenSMApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/genMock
+      Events:
+        InboundQueueEvent:
+          Type: SQS
+          Properties:
+            Queue:
+              Fn::GetAtt:
+              - InboundSMMessageQueue
+              - Arn
+            BatchSize: 10
+    Metadata:
+      SamResourceId: genSMInboundProcessor
+  genSMGenesysMockFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: genSMGenesysMockFunction
+      Handler: handlers.genSMGenesysMock.index.handler
+      Runtime: python3.13
+      MemorySize: 128
+      Timeout: 30
+      Description: "Mock Genesys API for testing inbound \u2192 outbound flow"
+      Environment:
+        Variables:
+          OUTBOUND_CALLBACK_URL: https://<api>.execute-api.region.amazonaws.com/Prod/outbound
+      Events:
+        GenesysMockApi:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: GenSMApi
+            Path: /genMock
+            Method: POST
+    Metadata:
+      SamResourceId: genSMGenesysMockFunction
+Outputs:
+  InboundQueueUrl:
+    Description: URL of the inbound SQS queue
+    Value:
+      Ref: InboundSMMessageQueue
+  ApiBaseUrl:
+    Value:
+      Fn::Sub: https://${GenSMApi}.execute-api.${AWS::Region}.amazonaws.com/Prod
+Globals:
+  Function:
+    LoggingConfig:
+      LogFormat: JSON
